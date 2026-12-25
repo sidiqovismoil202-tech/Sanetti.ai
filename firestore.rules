@@ -1,0 +1,335 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Reusable Primitives ----
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Bootstrapped verified admin identity (no client claims, strictly email_verified == true)
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'sidiqovismoil202@gmail.com';
+    }
+
+    function isValidMimeType(mime) {
+      return mime in ['image/jpeg', 'image/webp', 'image/png'];
+    }
+
+    // O(1) prefix validation avoids RE2 backtracking limits on base64 image payloads
+    function isValidImageDataUrl(val) {
+      return val is string
+        && val.size() >= 50
+        && val.size() <= 450000
+        && val[0:11] == 'data:image/'
+        && (
+          val[11:23] == 'jpeg;base64,'
+          || val[11:23] == 'webp;base64,'
+          || val[11:22] == 'png;base64,'
+        );
+    }
+
+    function isValidSizes(sizes) {
+      return sizes is map
+        && sizes.keys().hasAll(['S', 'M', 'L', 'XL', 'XXL'])
+        && sizes.keys().hasOnly(['S', 'M', 'L', 'XL', 'XXL'])
+        && sizes.S is int && sizes.S >= 0 && sizes.S <= 10000
+        && sizes.M is int && sizes.M >= 0 && sizes.M <= 10000
+        && sizes.L is int && sizes.L >= 0 && sizes.L <= 10000
+        && sizes.XL is int && sizes.XL >= 0 && sizes.XL <= 10000
+        && sizes.XXL is int && sizes.XXL >= 0 && sizes.XXL <= 10000;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'name',
+          'category',
+          'price',
+          'description',
+          'imageUrl',
+          'hasCustomImage',
+          'sizes',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'category',
+          'price',
+          'description',
+          'imageUrl',
+          'hasCustomImage',
+          'sizes',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.category in ['koylak', 'kurtka']
+        && data.price is int && data.price > 0 && data.price <= 100000000
+        && data.description is string && data.description.size() <= 1200
+        && data.imageUrl is string && data.imageUrl.size() <= 500
+        && (
+          data.imageUrl.size() == 0
+          || data.imageUrl.matches('^/src/assets/images/[a-zA-Z0-9_\\-]+\\.(jpg|jpeg|png|webp)$')
+          || data.imageUrl.matches('^https://[a-zA-Z0-9.\\-/_%]+$')
+        )
+        && data.hasCustomImage is bool
+        && isValidSizes(data.sizes)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductImage(data, productId) {
+      return data.keys().hasAll(['productId', 'imageData', 'mimeType', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'imageData', 'mimeType', 'updatedAt'])
+        && data.productId is string
+        && data.productId == productId
+        && isValidId(data.productId)
+        && isValidImageDataUrl(data.imageData)
+        && isValidMimeType(data.mimeType)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll(['cardNumber', 'cardHolder', 'bankName', 'updatedAt'])
+        && data.keys().hasOnly(['cardNumber', 'cardHolder', 'bankName', 'updatedAt'])
+        && data.cardNumber is string
+        && data.cardNumber.size() >= 16
+        && data.cardNumber.size() <= 23
+        && data.cardNumber.matches('^[0-9 ]{16,23}$')
+        && data.cardHolder is string
+        && data.cardHolder.size() >= 2
+        && data.cardHolder.size() <= 100
+        && data.bankName is string
+        && data.bankName.size() <= 60
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'productName', 'size', 'quantity', 'unitPrice'])
+        && item.keys().hasOnly(['productId', 'productName', 'size', 'quantity', 'unitPrice'])
+        && item.productId is string && item.productId.size() >= 1 && item.productId.size() <= 128 && isValidId(item.productId)
+        && item.productName is string && item.productName.size() >= 1 && item.productName.size() <= 100
+        && item.size in ['S', 'M', 'L', 'XL', 'XXL']
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 50
+        && item.unitPrice is int && item.unitPrice > 0 && item.unitPrice <= 100000000;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderCode',
+          'customerName',
+          'customerPhone',
+          'customerAddress',
+          'items',
+          'totalAmount',
+          'orderStatus',
+          'paymentStatus',
+          'paymentProvider',
+          'paymentTransactionId',
+          'hasReceipt',
+          'smsStatus',
+          'smsError',
+          'stockDeducted',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderCode',
+          'customerName',
+          'customerPhone',
+          'customerAddress',
+          'items',
+          'totalAmount',
+          'orderStatus',
+          'paymentStatus',
+          'paymentProvider',
+          'paymentTransactionId',
+          'hasReceipt',
+          'smsStatus',
+          'smsError',
+          'stockDeducted',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.orderCode is string && data.orderCode.size() >= 6 && data.orderCode.size() <= 16
+        && data.orderCode.matches('^SNT-[A-Z0-9]{4,12}$')
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.customerPhone is string && data.customerPhone.size() == 13
+        && data.customerPhone.matches('^\\+998[0-9]{9}$')
+        && data.customerAddress is string && data.customerAddress.size() >= 5 && data.customerAddress.size() <= 300
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
+        && isValidOrderItem(data.items[0])
+        && data.totalAmount is int && data.totalAmount > 0 && data.totalAmount <= 500000000
+        && data.orderStatus in ['yangi', 'tasdiqlandi', 'yetkazildi', 'bekor_qilindi']
+        && data.paymentStatus in ['tekshirilmoqda', 'tolandi', 'kelmadi']
+        && data.paymentProvider in ['card_transfer', 'click', 'payme']
+        && data.paymentTransactionId is string && data.paymentTransactionId.size() <= 120
+        && data.hasReceipt is bool
+        && data.smsStatus in ['sent', 'failed', 'unconfigured', 'pending']
+        && data.smsError is string && data.smsError.size() <= 400
+        && data.stockDeducted is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceipt(data, orderId) {
+      return data.keys().hasAll(['orderId', 'imageData', 'mimeType', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'imageData', 'mimeType', 'createdAt'])
+        && data.orderId is string
+        && data.orderId == orderId
+        && isValidId(data.orderId)
+        && isValidImageDataUrl(data.imageData)
+        && isValidMimeType(data.mimeType)
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Collection 1: /products/{productId} ----
+    // Public catalog read (only men's shirts and jackets). Admin-only mutations.
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().active == true || isAdmin());
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'price', 'description', 'imageUrl', 'hasCustomImage', 'sizes', 'active', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // ---- Collection 2: /productImages/{productId} ----
+    // Compressed phone-uploaded photos (free-tier alternative to paid Firebase Storage)
+    match /productImages/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidProductImage(incoming(), productId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(productId)
+        && isValidProductImage(incoming(), productId)
+        && incoming().productId == existing().productId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['imageData', 'mimeType', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // ---- Collection 3: /storeSettings/{settingId} ----
+    // Only 'payment' doc is publicly readable (to display shop card number & holder at checkout).
+    // Only verified admin can edit card details.
+    match /storeSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'payment';
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && settingId == 'payment'
+        && isValidPaymentSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && settingId == 'payment'
+        && isValidPaymentSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['cardNumber', 'cardHolder', 'bankName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---- Collection 4: /orders/{orderId} ----
+    // Guests may ONLY create a new order atomically with a receipt image.
+    // Reading, listing, updating, and deleting orders are strictly admin-only.
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().orderStatus == 'yangi'
+        && incoming().paymentStatus == 'tekshirilmoqda'
+        && incoming().paymentProvider == 'card_transfer'
+        && incoming().paymentTransactionId == ''
+        && incoming().hasReceipt == true
+        && incoming().stockDeducted == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/receipts/$(orderId));
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().orderCode == existing().orderCode
+        && incoming().customerName == existing().customerName
+        && incoming().customerPhone == existing().customerPhone
+        && incoming().customerAddress == existing().customerAddress
+        && incoming().items == existing().items
+        && incoming().totalAmount == existing().totalAmount
+        && incoming().hasReceipt == existing().hasReceipt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update payment status / confirm or reject receipt
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paymentStatus', 'orderStatus', 'stockDeducted', 'paymentTransactionId', 'updatedAt'
+          ])
+          // Action: Update order delivery status only
+          || incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+          // Action: Update SMS status/error tracking
+          || incoming().diff(existing()).affectedKeys().hasOnly(['smsStatus', 'smsError', 'updatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // ---- Collection 5: /receipts/{orderId} ----
+    // STRICT ADMIN-ONLY READ: payment receipt screenshots must never be readable by buyers.
+    match /receipts/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidReceipt(incoming(), orderId)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(orderId));
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidReceipt(incoming(), orderId)
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['imageData', 'mimeType']);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // ---- Health Check ----
+    match /test/connection {
+      allow get: if false;
+    }
+  }
+}
